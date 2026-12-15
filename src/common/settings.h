@@ -801,12 +801,10 @@ struct Values {
                                                         Specialization::Default,
                                                         true,
                                                         true};
+    // Thor build: off on Android too. With NX2 changes it crashed mid shader-build bursts on the
+    // AYN Thor (Adreno 740); NX2_NOTES rows 118/143 describe present-thread/scheduler races.
     SwitchableSetting<bool> async_presentation{linkage,
-#ifdef __ANDROID__
-                                               true,
-#else
                                                false,
-#endif
                                                "async_presentation", Category::RendererHacks};
 
     SwitchableSetting<bool> fix_bloom_effects{linkage, false, "fix_bloom_effects",
