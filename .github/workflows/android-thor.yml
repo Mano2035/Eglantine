@@ -19,7 +19,6 @@ on:
       - "dist/**"
       - ".patch/**"
       - "cpmfile.json"
-      - ".ci/android/**"
       - ".github/workflows/android-thor.yml"
 
 permissions:
@@ -57,13 +56,13 @@ jobs:
           SDKMANAGER=$(ls -d "$SDK"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)
           echo "Using $SDKMANAGER"
           yes | "$SDKMANAGER" --licenses > /dev/null || true
-          "$SDKMANAGER" --install "ndk;28.2.13676358" "platforms;android-36" "build-tools;36.0.0" "cmake;3.31.6"
+          "$SDKMANAGER" --install "ndk;28.2.13676358" "platforms;android-36" "build-tools;36.0.0" "cmake;3.31.5"
           echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$SDK/ndk/28.2.13676358" >> "$GITHUB_ENV"
 
       - name: Install host tools
-        run: sudo apt-get update && sudo apt-get install -y ninja-build ccache glslang-tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build ccache glslang-tools spirv-tools
 
       - name: Cache CPM downloads
         uses: actions/cache@v4
@@ -82,18 +81,23 @@ jobs:
           restore-keys: android-thor-
 
       - name: Build APK
+        working-directory: src/android
         env:
-          CCACHE: "true"
           CPM_SOURCE_CACHE: ${{ github.workspace }}/.cache/cpm
         run: |
-          chmod +x .ci/android/build.sh
+          set -uo pipefail
+          chmod +x ./gradlew
+          # Same Gradle call as the project's own build-android.yml.
           # Retry: package servers sometimes rate-limit shared CI machines.
           for attempt in 1 2 3; do
-            .ci/android/build.sh --target standard --build-type RelWithDebInfo && exit 0
-            echo "Build attempt $attempt failed; retrying in 60s"
-            sleep 60
+            ./gradlew --no-daemon -PappId=dev.eglantine.eglantine_emulator \
+              -PYUZU_ANDROID_ARGS=-DUSE_CCACHE=ON assembleMainlineRelease && break
+            [ "$attempt" = 3 ] && exit 1
+            echo "Build attempt $attempt failed; retrying in 60s"; sleep 60
           done
-          exit 1
+          mkdir -p "$GITHUB_WORKSPACE/artifacts"
+          find app/build/outputs/apk -name '*.apk' -exec cp {} "$GITHUB_WORKSPACE/artifacts/" \;
+          ls -l "$GITHUB_WORKSPACE/artifacts"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
