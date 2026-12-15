@@ -24,7 +24,155 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <sys/prctl.h>
+#include <unwind.h>
+#include <cstring>
+
+#include "common/fs/path_util.h"
+
 namespace Core {
+
+// Thor build: native crash recorder. A host SIGSEGV/SIGBUS/SIGABRT otherwise kills the app with
+// nothing in eden_log.txt. This appends the signal, registers and a backtrace (module + offset)
+// to <log dir>/crash_native.txt using only open/write, then hands the signal on as before.
+// No file after a crash means the process was killed from outside (e.g. Android low-memory killer).
+namespace CrashRecorder {
+namespace {
+char g_path[512];
+struct sigaction g_orig_abrt_action;
+
+void Put(int fd, const char* s) {
+    if (s) {
+        (void)!write(fd, s, std::strlen(s));
+    }
+}
+void PutHex(int fd, uintptr_t v) {
+    char buf[19];
+    buf[0] = '0';
+    buf[1] = 'x';
+    for (int i = 0; i < 16; ++i) {
+        const unsigned nib = (v >> ((15 - i) * 4)) & 0xF;
+        buf[2 + i] = static_cast<char>(nib < 10 ? '0' + nib : 'a' + nib - 10);
+    }
+    buf[18] = 0;
+    Put(fd, buf);
+}
+void PutDec(int fd, long v) {
+    char buf[24];
+    int i = 23;
+    buf[i] = 0;
+    const bool neg = v < 0;
+    unsigned long u = neg ? static_cast<unsigned long>(-v) : static_cast<unsigned long>(v);
+    do {
+        buf[--i] = static_cast<char>('0' + u % 10);
+        u /= 10;
+    } while (u && i > 1);
+    if (neg) {
+        buf[--i] = '-';
+    }
+    Put(fd, buf + i);
+}
+void PutAddr(int fd, const char* label, uintptr_t addr) {
+    Put(fd, label);
+    PutHex(fd, addr);
+    Dl_info dl{};
+    if (addr != 0 && dladdr(reinterpret_cast<void*>(addr), &dl) != 0 && dl.dli_fname) {
+        const char* base = std::strrchr(dl.dli_fname, '/');
+        Put(fd, "  ");
+        Put(fd, base ? base + 1 : dl.dli_fname);
+        Put(fd, "+");
+        PutHex(fd, addr - reinterpret_cast<uintptr_t>(dl.dli_fbase));
+        if (dl.dli_sname) {
+            Put(fd, "  (");
+            Put(fd, dl.dli_sname);
+            Put(fd, ")");
+        }
+    }
+    Put(fd, "\n");
+}
+
+struct UnwindState {
+    int fd;
+    int count;
+};
+_Unwind_Reason_Code UnwindFrame(_Unwind_Context* ctx, void* arg) {
+    auto* state = static_cast<UnwindState*>(arg);
+    const uintptr_t pc = _Unwind_GetIP(ctx);
+    if (pc == 0 || state->count >= 32) {
+        return _URC_END_OF_STACK;
+    }
+    char label[16] = "  #";
+    label[3] = static_cast<char>('0' + state->count / 10);
+    label[4] = static_cast<char>('0' + state->count % 10);
+    label[5] = ' ';
+    label[6] = 0;
+    PutAddr(state->fd, label, pc);
+    ++state->count;
+    return _URC_NO_REASON;
+}
+} // namespace
+
+void Init() {
+    const std::string dir = Common::FS::GetEdenPathString(Common::FS::EdenPath::LogDir);
+    const std::string path = dir + "/crash_native.txt";
+    std::strncpy(g_path, path.c_str(), sizeof(g_path) - 1);
+}
+
+void Record(int sig, siginfo_t* info, void* raw_context) {
+    if (g_path[0] == 0) {
+        return;
+    }
+    const int fd = open(g_path, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd < 0) {
+        return;
+    }
+    Put(fd, "==== native crash ====\nsignal ");
+    PutDec(fd, sig);
+    Put(fd, sig == SIGSEGV ? " (SIGSEGV)" : sig == SIGBUS ? " (SIGBUS)" : sig == SIGABRT ? " (SIGABRT)" : "");
+    if (info) {
+        Put(fd, " code ");
+        PutDec(fd, info->si_code);
+        Put(fd, " fault addr ");
+        PutHex(fd, reinterpret_cast<uintptr_t>(info->si_addr));
+    }
+    char name[17] = {};
+    prctl(PR_GET_NAME, name, 0, 0, 0);
+    Put(fd, "\nthread ");
+    Put(fd, name);
+    Put(fd, " tid ");
+    PutDec(fd, static_cast<long>(syscall(SYS_gettid)));
+    Put(fd, "\n");
+    if (raw_context) {
+        const auto& mc = static_cast<ucontext_t*>(raw_context)->uc_mcontext;
+        PutAddr(fd, "pc ", mc.pc);
+        PutAddr(fd, "lr ", mc.regs[30]);
+        Put(fd, "sp ");
+        PutHex(fd, mc.sp);
+        Put(fd, "\n");
+    }
+    Put(fd, "backtrace:\n");
+    UnwindState state{fd, 0};
+    _Unwind_Backtrace(&UnwindFrame, &state);
+    Put(fd, "\n");
+    close(fd);
+}
+
+void HandleAbort(int sig, siginfo_t* info, void* raw_context) {
+    Record(sig, info, raw_context);
+    Common::SigAction(SIGABRT, &g_orig_abrt_action, nullptr);
+    raise(SIGABRT);
+}
+
+void InstallAbortHandler() {
+    struct sigaction action {};
+    action.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    action.sa_sigaction = &HandleAbort;
+    sigemptyset(&action.sa_mask);
+    Common::SigAction(SIGABRT, &action, &g_orig_abrt_action);
+}
+} // namespace CrashRecorder
 
 namespace {
 
@@ -194,10 +342,12 @@ bool ArmNce::HandleGuestIllegalInstruction(GuestContext* guest_ctx, void* raw_in
 }
 
 void ArmNce::HandleHostAlignmentFault(int sig, void* raw_info, void* raw_context) {
+    CrashRecorder::Record(sig, static_cast<siginfo_t*>(raw_info), raw_context);
     return g_orig_bus_action.sa_sigaction(sig, static_cast<siginfo_t*>(raw_info), raw_context);
 }
 
 void ArmNce::HandleHostAccessFault(int sig, void* raw_info, void* raw_context) {
+    CrashRecorder::Record(sig, static_cast<siginfo_t*>(raw_info), raw_context);
     return g_orig_segv_action.sa_sigaction(sig, static_cast<siginfo_t*>(raw_info), raw_context);
 }
 
@@ -392,6 +542,9 @@ void ArmNce::Initialize() {
         illegal_instruction_action.sa_mask = signal_mask;
         Common::SigAction(GuestIllegalInstructionSignal, &illegal_instruction_action,
                           &g_orig_ill_action);
+
+        CrashRecorder::Init();
+        CrashRecorder::InstallAbortHandler();
     });
 }
 
