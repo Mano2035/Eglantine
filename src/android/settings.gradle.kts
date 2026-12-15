@@ -8,6 +8,7 @@ pluginManagement {
     repositories {
         gradlePluginPortal()
         google()
+        maven("https://maven-central.storage-download.googleapis.com/maven2/") // Google mirror of Maven Central (avoids 429s on CI)
         mavenCentral()
     }
 }
@@ -17,6 +18,7 @@ dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         google()
+        maven("https://maven-central.storage-download.googleapis.com/maven2/") // Google mirror of Maven Central (avoids 429s on CI)
         mavenCentral()
     }
 }
