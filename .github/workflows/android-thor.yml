@@ -86,7 +86,13 @@ jobs:
           CPM_SOURCE_CACHE: ${{ github.workspace }}/.cache/cpm
         run: |
           chmod +x .ci/android/build.sh
-          .ci/android/build.sh --target standard --build-type RelWithDebInfo
+          # Retry: package servers sometimes rate-limit shared CI machines.
+          for attempt in 1 2 3; do
+            .ci/android/build.sh --target standard --build-type RelWithDebInfo && exit 0
+            echo "Build attempt $attempt failed; retrying in 60s"
+            sleep 60
+          done
+          exit 1
 
       - name: Upload APK
         uses: actions/upload-artifact@v4

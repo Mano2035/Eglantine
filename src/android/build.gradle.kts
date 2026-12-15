@@ -16,6 +16,8 @@ buildscript {
     val agp_version by extra("8.9.1")
     repositories {
         google()
+        maven("https://maven-central.storage-download.googleapis.com/maven2/") // Google mirror of Maven Central (avoids 429s on CI)
+        mavenCentral()
     }
     dependencies {
         classpath("androidx.navigation:navigation-safe-args-gradle-plugin:2.8.9")
