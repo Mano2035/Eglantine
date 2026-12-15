@@ -10,6 +10,7 @@ on:
     branches:
       - nx2-aarch64
       - thor
+      - thor-nx2
     paths:
       - "src/**"
       - "CMakeLists.txt"
