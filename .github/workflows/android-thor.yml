@@ -1,0 +1,91 @@
+name: android-thor
+
+# Builds an installable Android APK of the Switch 2 (nx2) branch for the AYN Thor.
+# Run it from the Actions tab ("Run workflow"), or push to the branch.
+# The APK appears under the run's "Artifacts" section.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - nx2-aarch64
+      - thor
+    paths:
+      - "src/**"
+      - "CMakeLists.txt"
+      - "CMakeModules/**"
+      - "externals/**"
+      - "dist/**"
+      - ".patch/**"
+      - "cpmfile.json"
+      - ".ci/android/**"
+      - ".github/workflows/android-thor.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-thor-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost
+          df -h
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install NDK, platform and CMake
+        run: |
+          sdkmanager --install "ndk;28.2.13676358" "platforms;android-36" "build-tools;36.0.0" "cmake;3.31.6"
+
+      - name: Install host tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build ccache glslang-tools
+
+      - name: Cache CPM downloads
+        uses: actions/cache@v4
+        with:
+          path: .cache/cpm
+          key: cpm-android-${{ hashFiles('cpmfile.json', '**/cpmfile.json') }}
+          restore-keys: cpm-android-
+
+      - name: Cache Gradle and compiler objects
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.cache/ccache
+          key: android-thor-${{ github.sha }}
+          restore-keys: android-thor-
+
+      - name: Build APK
+        env:
+          CCACHE: "true"
+          CPM_SOURCE_CACHE: ${{ github.workspace }}/.cache/cpm
+        run: |
+          chmod +x .ci/android/build.sh
+          .ci/android/build.sh --target standard --build-type RelWithDebInfo
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: eglantine-nx2-thor-${{ github.sha }}
+          path: artifacts/*.apk
+          if-no-files-found: error
