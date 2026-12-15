@@ -105,6 +105,19 @@ extern "C" {
 #include "video_core/shader_notify.h"
 #include "network/announce_multiplayer_session.h"
 
+#include <cstdlib>
+
+// Thor build: turn off all NX2 performance shortcuts (Nx2Perf) on Android unless set otherwise.
+// They were tuned and verified on desktop GPUs only; Super Mario Odyssey crashed on the AYN Thor
+// with a corrupted CoreTiming event heap while they were on. Runs at library load, before any
+// Nx2Perf::Enabled() call. setenv(..., 0) keeps an existing value.
+namespace {
+[[maybe_unused]] const int g_thor_nx2perf_off = [] {
+    setenv("EDEN_NX2_PERF_OPT", "0", 0);
+    return 0;
+}();
+} // namespace
+
 #define jconst [[maybe_unused]] const auto
 #define jauto [[maybe_unused]] auto
 
